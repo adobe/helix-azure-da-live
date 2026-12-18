@@ -157,6 +157,11 @@ export class EwEditorWysiwyg extends LitElement {
     this.removeAttribute('data-nx-dapreview-port-ready');
   }
 
+  async _getCoworkerConfig({ org, repo }) {
+    const flags = await getNxEWFlags();
+    return flags.getCoworkerConfig?.({ org, site: repo });
+  }
+
   updated(changed) {
     super.updated(changed);
     if (!changed.has('ctx')) return;
@@ -167,23 +172,25 @@ export class EwEditorWysiwyg extends LitElement {
     const { org, repo, path, branchPromise } = ctx ?? {};
     if (!org || !repo || !path || !branchPromise) return;
 
-    branchPromise.then(async (branch) => {
+    this._previewSetupPromise = branchPromise.then((branch) => {
       if (this.ctx !== ctx || !this.isConnected) return false;
-      const flags = await getNxEWFlags();
-      const config = await flags.getCoworkerConfig?.({ org, site: repo });
-      if (this.ctx !== ctx || !this.isConnected) return false;
-      this._livePreview = config?.instanceTools === true;
-      if (this._livePreview && !canvasBus.editorPreviewState) {
-        throw new Error('Reload the editor to load the instance preview channel.');
-      }
       this._wysiwygBranch = branch;
-      return tryLoadWysiwygPreviewCookies({
+      const cookies = tryLoadWysiwygPreviewCookies({
         org,
         repo,
         path,
         branch,
         getCurrentCtx: () => this.ctx,
       });
+      return Promise.all([this._getCoworkerConfig(ctx).catch(() => undefined), cookies])
+        .then(([config, ok]) => {
+          if (this.ctx !== ctx || !this.isConnected) return false;
+          this._livePreview = config?.instanceTools === true;
+          if (this._livePreview && !canvasBus.editorPreviewState) {
+            throw new Error('Reload the editor to load the instance preview channel.');
+          }
+          return ok;
+        });
     }).then((ok) => {
       if (!ok || this.ctx !== ctx || !this.isConnected) return;
       this._cookieReady = true;

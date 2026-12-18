@@ -27,7 +27,15 @@ export function connectLivePreview({ iframe, body, onReady, onError }) {
   }
 
   function send() {
-    if (disposed || !ready || rendering || !latestBody) return;
+    if (disposed || !ready || rendering) return;
+    if (!latestBody) {
+      if (waiters.size && !renderTimeout) {
+        renderTimeout = setTimeout(() => {
+          close(new Error('The Layout preview did not receive the current draft.'), true);
+        }, 30000);
+      }
+      return;
+    }
     if (latestBody === sentBody) {
       waiters.forEach(({ resolve }) => resolve());
       waiters.clear();
@@ -54,14 +62,12 @@ export function connectLivePreview({ iframe, body, onReady, onError }) {
       if (data?.ready === true && !ready) {
         ready = true;
         clearInterval(retry);
-        renderTimeout = setTimeout(() => {
-          close(new Error('The Layout preview did not receive the current draft.'), true);
-        }, 30000);
         onReady();
         send();
       } else if (data?.updated === true && rendering) {
         rendering = false;
         clearTimeout(renderTimeout);
+        renderTimeout = undefined;
         send();
       }
     };

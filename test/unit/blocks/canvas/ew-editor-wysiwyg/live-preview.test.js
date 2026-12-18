@@ -111,4 +111,19 @@ describe('canvas DA live-preview channel', () => {
     expect((await failure).message).to.include('did not receive the current draft');
     expect(bridge.ready).to.be.false;
   });
+
+  it('does not expire an idle connected bridge before a draft is requested', async () => {
+    bridge.dispose();
+    bridge = connectLivePreview({ iframe, onReady, onError });
+    const channel = channels.at(-1);
+    receive(channel, { ready: true });
+    await clock.tickAsync(60000);
+    expect(bridge.ready).to.be.true;
+    expect(onError.called).to.be.false;
+    bridge.update('<body>Late draft</body>');
+    const flushed = bridge.flush();
+    receive(channel, { updated: true });
+    await flushed;
+    expect(channel.port1.postMessage.firstCall.args[0].body).to.equal('<body>Late draft</body>');
+  });
 });
