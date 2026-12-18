@@ -50,6 +50,20 @@ load and save through their API, but remote changes are not pushed live.
 Set the `ew-editor-doc` element's `offline` property to `false` to opt back into
 collab.
 
+Opt-in Azure Coworker source writes use an in-page editor handshake. Unsaved local
+edits block the write; a clean document is temporarily read-only while Coworker
+saves and the editor reads back the authoritative source. The draft updates without
+previewing, publishing, or saving it again. A failed readback keeps the stale buffer
+read-only until the document is reopened, so it cannot overwrite the saved change.
+This does not enable cross-tab or multi-author synchronization.
+
+For these instance-enabled sites, Layout uses the Azure gateway's existing
+`dapreview=on` bridge instead of Quick Edit. Scoped draft snapshots are sent
+through a parent-to-iframe MessageChannel; Coworker waits for the latest render
+acknowledgement before reporting success. The gateway stays read-only and no
+preview/publish operation is triggered. Sites without the instance flag retain
+the existing Quick Edit path.
+
 ### Legacy editor
 
 The legacy `/edit` editor also defaults to local Yjs editing with direct source

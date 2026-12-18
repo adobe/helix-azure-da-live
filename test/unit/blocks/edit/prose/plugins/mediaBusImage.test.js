@@ -23,7 +23,7 @@ describe('mediaBusImage plugin', () => {
   describe('getRenderableSrc', () => {
     it('rewrites a relative media src to the preview origin', () => {
       expect(getRenderableSrc('./media_123.png')).to.equal(
-        'https://main--repo--org.preview.da.live/media_123.png',
+        'https://main--repo--org.da-preview.az-boxa.aem.live/media_123.png',
       );
     });
 
@@ -44,7 +44,7 @@ describe('mediaBusImage plugin', () => {
     await nextFrame();
 
     const img = editor.view.dom.querySelector('img');
-    expect(img.src).to.equal('https://main--repo--org.preview.da.live/media_123.png');
+    expect(img.src).to.equal('https://main--repo--org.da-preview.az-boxa.aem.live/media_123.png');
 
     let storedSrc;
     editor.view.state.doc.descendants((node) => {

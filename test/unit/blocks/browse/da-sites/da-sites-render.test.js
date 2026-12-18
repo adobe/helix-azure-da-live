@@ -47,18 +47,18 @@ describe('da-sites render', () => {
     expect(cards.length).to.equal(2);
   });
 
-  it('Renders the sandbox + add-new double cards', async () => {
+  it('Omits the retired sandbox and add-new cards', async () => {
     await fixture([]);
     const sandbox = el.shadowRoot.querySelector('.da-double-card-sandbox');
     const addNew = el.shadowRoot.querySelector('.da-double-card-add-new');
-    expect(sandbox).to.exist;
-    expect(addNew).to.exist;
+    expect(sandbox).to.be.null;
+    expect(addNew).to.be.null;
   });
 
-  it('Renders the form alongside the recents list', async () => {
+  it('Omits the empty-state form when recents are present', async () => {
     await fixture(['org/site1']);
     const forms = el.shadowRoot.querySelectorAll('form');
-    expect(forms.length).to.equal(1);
+    expect(forms.length).to.equal(0);
   });
 
   it('Marks the site URL input with the error class when _urlError is true', async () => {

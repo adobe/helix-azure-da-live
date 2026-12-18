@@ -29,6 +29,7 @@ describe('DA preview handshake', () => {
 
   [
     'https://da.az-boxa.aem.live',
+    'https://da.live.eds.adobecqms.net',
     'https://main--helix-azure-da-live--adobe.az-boxa.aem.live',
     'https://preview--helix-azure-da-live--adobe.az-boxa.aem.live',
     'https://da.live',
@@ -49,6 +50,7 @@ describe('DA preview handshake', () => {
 
   [
     'https://da.az-boxa.aem.live.attacker.example',
+    'https://da.live.eds.adobecqms.net.attacker.example',
     'https://main--helix-azure-da-live--other.az-boxa.aem.live',
     'https://main--other--adobe.az-boxa.aem.live',
     'https://main--helix-azure-da-live--adobe.az-boxa.aem.live.attacker.example',

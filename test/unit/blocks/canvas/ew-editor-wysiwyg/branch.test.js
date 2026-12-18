@@ -47,6 +47,37 @@ describe('WYSIWYG shared canvas branch', () => {
     expect(el._wysiwygBranch).to.equal('new');
   });
 
+  it('keeps Quick Edit available when the optional flags lookup fails', async () => {
+    sinon.stub(el, '_getCoworkerConfig').rejects(new Error('Flags module unavailable'));
+    el.ctx = { org: 'org', repo: 'site', path: 'org/site/page', branchPromise: Promise.resolve('selected') };
+    await el.updateComplete;
+    await el._previewSetupPromise;
+    await el.updateComplete;
+    expect(el._wysiwygBranch).to.equal('selected');
+    expect(el._previewError).to.be.false;
+    expect(el._cookieReady).to.be.true;
+    expect(new URL(el._iframeSrc).searchParams.get('quick-edit')).to.equal('on');
+  });
+
+  it('sets the branch before flags resolve and ignores flags for an old document', async () => {
+    let finish;
+    const config = sinon.stub(el, '_getCoworkerConfig');
+    config.onFirstCall().returns(new Promise((resolve) => { finish = resolve; }));
+    config.onSecondCall().resolves({ instanceTools: true });
+    el.ctx = { org: 'org', repo: 'site', path: 'org/site/old', branchPromise: Promise.resolve('old') };
+    await el.updateComplete;
+    await el.ctx.branchPromise;
+    expect(el._wysiwygBranch).to.equal('old');
+    const previousSetup = el._previewSetupPromise;
+    el.ctx = { ...el.ctx, path: 'org/site/new', branchPromise: Promise.resolve('new') };
+    await el.updateComplete;
+    await el._previewSetupPromise;
+    finish({ instanceTools: false });
+    await previousSetup;
+    expect(el._wysiwygBranch).to.equal('new');
+    expect(el._livePreview).to.be.true;
+  });
+
   it('shows a branch error instead of loading a main-branch iframe', async () => {
     let fail;
     el.ctx = {
