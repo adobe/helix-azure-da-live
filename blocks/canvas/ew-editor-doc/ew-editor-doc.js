@@ -31,6 +31,7 @@ import { setBlockFocus, clearBlockFocus } from './prose-plugins/blockFocus.js';
 import { createTrackingPlugin } from '../editor-utils/prose-diff.js';
 import { resolveEditorDocSession } from './utils/load-editor-doc.js';
 import { loadLocalDocument } from './utils/local-document.js';
+import connectInstanceSourceWrites from './utils/instance-source.js';
 import { createSourcePersistence } from '../../shared/source-persistence.js';
 import { saveDoc } from './utils/source.js';
 import { getCollabIdentity } from './utils/collab.js';
@@ -124,10 +125,12 @@ export class EwEditorDoc extends LitElement {
     }));
   }
 
-  _emitHtmlChange() {
-    const { view } = this._proseContext ?? {};
+  _emitHtmlChange(body) {
+    const { view, context } = this._proseContext ?? {};
     if (!view) return;
-    canvasBus.editorHtmlState.emit(getInstrumentedHTML(view));
+    const content = body ?? getInstrumentedHTML(view);
+    canvasBus.editorHtmlState.emit(content);
+    canvasBus.editorPreviewState?.emit({ path: context?.path, body: content });
   }
 
   _emitUndoState() {
@@ -265,11 +268,17 @@ export class EwEditorDoc extends LitElement {
   }
 
   get hasPendingSave() {
-    return this._sourcePersistence?.hasPending ?? false;
+    return Boolean(this._instanceSourceWrite?.changed || this._sourcePersistence?.hasPending);
   }
 
   // External readers (versions, preview/publish) must wait for the current source snapshot.
   forceSave() {
+    if (this._instanceSourceWrite) {
+      return Promise.resolve({
+        ok: false,
+        error: this._instanceSourceWrite.error || 'Coworker is updating this document. Please wait.',
+      });
+    }
     if (this._sourcePersistence) return this._sourcePersistence.flush();
     const { wsProvider } = this._proseContext ?? {};
     if (!wsProvider) return Promise.resolve({ ok: false, error: 'The editor is not ready to save.' });
@@ -295,7 +304,13 @@ export class EwEditorDoc extends LitElement {
       },
     });
     this._sourcePersistence = persistence;
-    const onUpdate = () => persistence.schedule(doc2aem(ydoc));
+    const onUpdate = () => {
+      if (this._instanceSourceWrite) {
+        this._instanceSourceWrite.changed = true;
+        return;
+      }
+      persistence.schedule(doc2aem(ydoc));
+    };
     ydoc.on('update', onUpdate);
     this._sourceUpdateOff = () => ydoc.off('update', onUpdate);
     if (missing) persistence.schedule(initialBody);
@@ -402,6 +417,7 @@ export class EwEditorDoc extends LitElement {
     this._sourceUpdateOff = undefined;
     this._sourcePersistence?.dispose();
     this._sourcePersistence = undefined;
+    this._instanceSourceWrite = undefined;
     canvasBus.editorSaveState.emit(null);
     this._stopObservingUndoManager();
     this._unwireProseFocus?.();
@@ -421,6 +437,7 @@ export class EwEditorDoc extends LitElement {
     this._unbindSectionName = undefined;
     this._proseContext = undefined;
     canvasBus.editorHtmlState.emit('');
+    canvasBus.editorPreviewState?.emit(null);
   }
 
   async _loadEditor() {
@@ -467,7 +484,7 @@ export class EwEditorDoc extends LitElement {
                 const body = this._controllerCtx
                   ? updateDocument(this._controllerCtx, details)
                   : getInstrumentedHTML(this._proseContext?.view);
-                if (body) canvasBus.editorHtmlState.emit(body);
+                if (body) this._emitHtmlChange(body);
               },
               () => { if (this._controllerCtx) updateCursors(this._controllerCtx); },
               (data) => { if (this._controllerCtx) getEditor(data, this._controllerCtx); },
@@ -542,6 +559,7 @@ export class EwEditorDoc extends LitElement {
 
   connectedCallback() {
     super.connectedCallback();
+    this._unsubscribeInstanceSource = connectInstanceSourceWrites(this);
     this.shadowRoot.adoptedStyleSheets = [style, commentHighlightStyle, buttons, diffStyle];
     this._unsubscribeEditorActive = canvasBus.editorViewState.subscribe(({ view }) => {
       this._editorView = view;
@@ -649,11 +667,12 @@ export class EwEditorDoc extends LitElement {
     if (this._controllerCtx) {
       this._controllerCtx.suppressRerender = false;
       const body = updateDocument(this._controllerCtx);
-      if (body) canvasBus.editorHtmlState.emit(body);
+      if (body) this._emitHtmlChange(body);
     }
   }
 
   disconnectedCallback() {
+    this._unsubscribeInstanceSource?.();
     this._unsubscribeSaveRequest?.();
     window.removeEventListener('beforeunload', this._onBeforeUnload);
     this._unsubscribeEditorActive?.();

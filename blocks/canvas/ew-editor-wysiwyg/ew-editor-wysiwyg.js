@@ -1,10 +1,11 @@
 import { LitElement, html } from 'da-lit';
-import { getNx } from '../../../scripts/utils.js';
+import { getNx, getNxEWFlags } from '../../../scripts/utils.js';
 import { getPreviewOrigin, fetchWysiwygCookie } from '../editor-utils/editor-utils.js';
 import { initIms as loadIms } from '../../shared/utils.js';
 import { toolbarController } from '../editor-utils/toolbar-controller.js';
 import { MESSAGE_TYPES } from '../utils/quick-edit-messages.js';
 import { canvasBus } from '../utils/canvas-bus.js';
+import { connectLivePreview } from './utils/live-preview.js';
 
 const { loadStyle } = await import(`${getNx()}/utils/utils.js`);
 
@@ -63,11 +64,46 @@ export class EwEditorWysiwyg extends LitElement {
       this._syncCanvasVisibility();
     });
     this._syncCanvasVisibility();
+    this._unsubscribePreviewBody = canvasBus.editorPreviewState?.subscribe((state) => {
+      this._previewSnapshot = state;
+      if (!state || state.path !== this.ctx?.path) return;
+      this._previewBody = state.body;
+      this._livePreviewBridge?.update(state.body);
+    });
+    this._onInstanceSourceWrite = ({ detail }) => {
+      const { org, repo, path } = this.ctx ?? {};
+      const fullPath = `${detail?.org}/${detail?.site}/${detail?.path?.replace(/^\//, '').replace(/\.html$/, '')}`;
+      if (!org || !repo || fullPath !== path || this.hidden
+          || typeof detail?.register !== 'function') return;
+      detail.register(() => {
+        const { ctx } = this;
+        const bridge = this._livePreviewBridge;
+        const assertActive = () => {
+          const ready = this._livePreview
+            ? bridge?.ready && bridge === this._livePreviewBridge
+            : this.hasAttribute(WYSIWYG_PORT_READY_ATTR);
+          if (this.ctx !== ctx || !ready) {
+            throw new Error('Wait for the Layout preview to connect before changing this document.');
+          }
+        };
+        assertActive();
+        return {
+          assertActive,
+          complete: () => {},
+          settle: () => bridge?.flush(),
+          release: () => {},
+        };
+      });
+    };
+    document.addEventListener('nx-instance-source-write', this._onInstanceSourceWrite);
   }
 
   disconnectedCallback() {
     this._unsubscribeEditorActive?.();
     this._clearQuickEditRetry();
+    this._unsubscribePreviewBody?.();
+    document.removeEventListener('nx-instance-source-write', this._onInstanceSourceWrite);
+    this._livePreviewBridge?.dispose();
     super.disconnectedCallback();
   }
 
@@ -77,6 +113,9 @@ export class EwEditorWysiwyg extends LitElement {
     const segments = path.split('/');
     const pathWithoutOrgRepo = segments.slice(2).join('/');
     const encodedPath = pathWithoutOrgRepo.split('/').map(encodeURIComponent).join('/');
+    if (this._livePreview) {
+      return `${getPreviewOrigin(org, repo, this._wysiwygBranch ?? 'main')}/${encodedPath}?dapreview=on&martech=off&rum=off&consent=disabled`;
+    }
     const quickEdit = new URLSearchParams(window.location.search).get('quick-edit') || 'on';
     const base = `${getPreviewOrigin(org, repo, this._wysiwygBranch ?? 'main')}/${encodedPath}?rum=off&consent=disabled&quick-edit=${encodeURIComponent(quickEdit)}`;
     return `${base}&controller=parent`;
@@ -111,6 +150,11 @@ export class EwEditorWysiwyg extends LitElement {
     this._clearQuickEditRetry();
     this._cookieReady = false;
     this._previewError = false;
+    this._livePreviewBridge?.dispose();
+    this._livePreviewBridge = undefined;
+    this._previewBody = this._previewSnapshot?.path === this.ctx?.path
+      ? this._previewSnapshot?.body : undefined;
+    this.removeAttribute('data-nx-dapreview-port-ready');
   }
 
   updated(changed) {
@@ -123,8 +167,15 @@ export class EwEditorWysiwyg extends LitElement {
     const { org, repo, path, branchPromise } = ctx ?? {};
     if (!org || !repo || !path || !branchPromise) return;
 
-    branchPromise.then((branch) => {
+    branchPromise.then(async (branch) => {
       if (this.ctx !== ctx || !this.isConnected) return false;
+      const flags = await getNxEWFlags();
+      const config = await flags.getCoworkerConfig?.({ org, site: repo });
+      if (this.ctx !== ctx || !this.isConnected) return false;
+      this._livePreview = config?.instanceTools === true;
+      if (this._livePreview && !canvasBus.editorPreviewState) {
+        throw new Error('Reload the editor to load the instance preview channel.');
+      }
       this._wysiwygBranch = branch;
       return tryLoadWysiwygPreviewCookies({
         org,
@@ -198,6 +249,20 @@ export class EwEditorWysiwyg extends LitElement {
     this.removeAttribute(WYSIWYG_PORT_READY_ATTR);
     this._clearQuickEditRetry();
     this._syncCanvasVisibility();
+    this._livePreviewBridge?.dispose();
+    if (this._livePreview) {
+      this.removeAttribute('data-nx-dapreview-port-ready');
+      this._livePreviewBridge = connectLivePreview({
+        iframe,
+        body: this._previewBody,
+        onReady: () => this.setAttribute('data-nx-dapreview-port-ready', ''),
+        onError: () => {
+          this.removeAttribute('data-nx-dapreview-port-ready');
+          this._previewError = true;
+        },
+      });
+      return;
+    }
 
     const { config, location } = buildQuickEditInitPayload({
       org,
@@ -218,6 +283,7 @@ export class EwEditorWysiwyg extends LitElement {
   }
 
   _onIframeFocus() {
+    if (this._livePreview) return;
     const iframe = this.shadowRoot?.querySelector('iframe');
     canvasBus.toolbarSurfaceRequest.emit({ surface: 'wysiwyg', active: true, iframeEl: iframe });
   }

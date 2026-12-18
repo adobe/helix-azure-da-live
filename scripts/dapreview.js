@@ -48,6 +48,7 @@ export default async function daPreview(loadPage) {
 
   function initPort(e) {
     if (e.origin !== 'https://da.live'
+      && e.origin !== 'https://da.live.eds.adobecqms.net'
       && e.origin !== 'https://da.az-boxa.aem.live'
       && e.origin !== 'http://localhost:3000'
       && e.origin !== 'https://localhost'

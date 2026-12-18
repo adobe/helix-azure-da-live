@@ -7,6 +7,7 @@ import { canvasBus } from '../../../../../blocks/canvas/utils/canvas-bus.js';
 
 setNx('/test/fixtures/nx', { hostname: 'example.com' });
 
+const { default: connectInstanceSourceWrites } = await import('../../../../../blocks/canvas/ew-editor-doc/utils/instance-source.js');
 const { loadLocalDocument } = await import('../../../../../blocks/canvas/ew-editor-doc/utils/local-document.js');
 await import('../../../../../blocks/canvas/ew-editor-doc/ew-editor-doc.js');
 await import('../../../../../blocks/canvas/ew-selection-toolbar/ew-selection-toolbar.js');
@@ -26,10 +27,13 @@ describe('canvas offline source editor', () => {
   let writes;
   let sourceStatus;
   let saveStatus;
+  let sourceBody;
+  let disconnectSourceWrites;
 
   beforeEach(() => {
     writes = [];
     sourceStatus = 200;
+    sourceBody = SOURCE_HTML;
     saveStatus = 200;
     websocket = sinon.stub(window, 'WebSocket').callsFake(function FakeWebSocket() {
       this.readyState = 0;
@@ -46,7 +50,7 @@ describe('canvas offline source editor', () => {
         return new Response('', { status: saveStatus });
       }
       if (String(url).includes('/ping/')) return new Response('', { status: 200 });
-      return new Response(SOURCE_HTML, { status: sourceStatus });
+      return new Response(sourceBody, { status: sourceStatus });
     });
     el = document.createElement('ew-editor-doc');
     el.ctx = { org: 'localorg', repo: 'localsite', path: 'localorg/localsite/page' };
@@ -57,14 +61,113 @@ describe('canvas offline source editor', () => {
       token: 'test-token',
       docId: null,
     };
+    disconnectSourceWrites = connectInstanceSourceWrites(el);
   });
 
   afterEach(async () => {
+    disconnectSourceWrites();
     if (el._sourcePersistence) await el.forceSave();
     el.remove();
     el._teardown();
     document.querySelectorAll('.nx-toast').forEach((toast) => toast.remove());
     sinon.restore();
+  });
+
+  function acquireSourceWrite(path = '/page.html') {
+    const callbacks = [];
+    document.dispatchEvent(new CustomEvent('nx-instance-source-write', {
+      detail: {
+        org: 'localorg',
+        site: 'localsite',
+        path,
+        register: (callback) => callbacks.push(callback),
+      },
+    }));
+    return callbacks[0]?.();
+  }
+
+  it('adopts Coworker source into the clean editor without resaving it', async () => {
+    await el._loadEditor();
+    const lease = acquireSourceWrite();
+    expect(el._proseContext.view.editable).to.be.false;
+    expect((await el.forceSave()).ok).to.be.false;
+    sourceBody = SOURCE_HTML.replace('Title', 'Title updated by Coworker').replace('Preserved', 'Updated metadata');
+    await lease.complete();
+    lease.release();
+    expect(el._proseContext.view.state.doc.textContent).to.include('Title updated by Coworker');
+    expect(el._proseContext.ydoc.getMap('daMetadata').get('custom-property')).to.equal('Updated metadata');
+    expect(el._proseContext.view.editable).to.be.true;
+    expect(el.hasPendingSave).to.be.false;
+    expect(await el.forceSave()).to.deep.equal({ ok: true });
+    expect(writes).to.have.length(0);
+    el._proseContext.view.dispatch(el._proseContext.view.state.tr.insertText('Next edit ', 1));
+    await el.forceSave();
+    expect(writes).to.have.length(1);
+    expect(writes[0].body).to.include('Next edit Title updated by Coworker');
+  });
+
+  it('rejects source writes over unsaved edits and ignores other documents', async () => {
+    await el._loadEditor();
+    expect(acquireSourceWrite('/other.html')).to.be.undefined;
+    el._proseContext.view.dispatch(el._proseContext.view.state.tr.insertText('Unsaved ', 1));
+    expect(() => acquireSourceWrite()).to.throw('Save local edits');
+    expect(el._proseContext.view.editable).to.be.true;
+    expect(writes).to.have.length(0);
+  });
+
+  it('does not replace or autosave unexpected local edits made during an external write', async () => {
+    await el._loadEditor();
+    const lease = acquireSourceWrite();
+    el._proseContext.view.dispatch(el._proseContext.view.state.tr.insertText('Keep local ', 1));
+    expect(() => lease.assertActive()).to.throw('Local edits were not replaced');
+    try {
+      await lease.complete();
+      expect.fail('Expected a conflicting local edit to stop synchronization');
+    } catch (error) {
+      expect(error.message).to.include('Local edits were not replaced');
+    }
+    lease.release();
+    expect(el._proseContext.view.state.doc.textContent).to.include('Keep local Title');
+    expect(el.hasPendingSave).to.be.true;
+    expect((await el.forceSave()).ok).to.be.false;
+    expect(writes).to.have.length(0);
+  });
+
+  it('keeps stale source read-only after a failed readback or a deletion', async () => {
+    await el._loadEditor();
+    const lease = acquireSourceWrite();
+    sourceStatus = 404;
+    try {
+      await lease.complete();
+      expect.fail('Expected missing source to stop synchronization');
+    } catch (error) {
+      expect(error.message).to.include('source no longer exists');
+    }
+    lease.release();
+    expect(el._proseContext.view.state.doc.textContent).to.include('Title');
+    expect(el._proseContext.view.editable).to.be.false;
+    expect((await el.forceSave()).ok).to.be.false;
+    expect(writes).to.have.length(0);
+  });
+
+  it('ignores a Coworker readback after navigation instead of replacing another document', async () => {
+    await el._loadEditor();
+    const lease = acquireSourceWrite();
+    let finishRead;
+    let signalStarted;
+    const started = new Promise((resolve) => { signalStarted = resolve; });
+    fetchStub.callsFake(() => new Promise((resolve) => {
+      finishRead = resolve;
+      signalStarted();
+    }));
+    const completing = lease.complete();
+    await started;
+    el.ctx = { ...el.ctx, path: 'localorg/localsite/other' };
+    finishRead(new Response(SOURCE_HTML.replace('Title', 'Other source')));
+    await completing;
+    lease.release();
+    expect(el._proseContext.view.state.doc.textContent).not.to.include('Other source');
+    expect(writes).to.have.length(0);
   });
 
   it('loads the existing document and metadata locally by default without writing on load', async () => {
